@@ -270,7 +270,7 @@ After a PyPI `queued`, do not call `check_request`: it answers about the npm pac
 
 ## Notes
 
-- `audit_manifest` is read-only — it never imports, approves, or modifies anything in the registry.
+- `audit_manifest` never imports, approves or rejects anything. It has one side effect: for a package that answers `pending`, it may queue an AI review of one version waiting on review and mark that version as requested. A later audit can then answer differently.
 - The status values are stable; new statuses may be added but existing ones won't change meaning.
 - Cap your input at 500 entries per call; larger payloads are rejected with an error.
 
