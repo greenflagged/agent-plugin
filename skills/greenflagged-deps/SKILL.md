@@ -153,6 +153,21 @@ A `greenflagged` answer can still fail `npm install`. The version's own code is 
 - `blocked_by` is an open list. Today its only value is `rejected`: every version in the range that the registry holds is rejected. A new value needs no `schema_version` bump. Treat an unknown value as blocking.
 - It never appears together with `served_with_overrides`.
 
+### What does `dependencies_below_direct` mean?
+
+`audit_manifest` looks one level down: at the direct runtime dependencies of each version it answers with. It checks nothing below them, so an audit where every entry is `greenflagged` can still fail to install. Every `greenflagged` entry with a `version` says so:
+
+```json
+{"checked": false, "next_step": "resolve_dep_tree"}
+```
+
+- It means not checked. Never read it as clean, and tell the user if you stop there.
+- Make one `resolve_dep_tree` call with the whole `package.json`. Do not call it once per entry.
+- That call has two limits. On a very large tree it stops at 5000 tree nodes and answers `truncated=true`. The rest was not checked, so call it again with fewer entries. It also follows only 10 levels below the direct dependencies, and does not say when it stops there.
+- By default that call queues an import for each gap it finds. Pass `auto_request=false` to queue no imports.
+- An absent key says nothing. It never means "checked". `check_package` looks no deeper and does not carry the key.
+- `next_step` is advice for you to read. Do not branch on its value; it can change without a `schema_version` bump.
+
 `reason.kind` is one of `cve | license | deprecated | governance | superseded`.
 `reason.scope` is one of `version | major | all`.
 
@@ -169,7 +184,7 @@ A `greenflagged` answer can still fail `npm install`. The version's own code is 
    - `not_in_upstream` — npm itself has no such package (typo, deleted, internal). Flag for a human; `request_package` would no-op.
 
 `check_package` can also answer `uninstallable` (issue #443), and `audit_manifest` reports it as `requested.status`. The version was never judged itself. A runtime dependency it declares has no greenflagged version in the declared range, so the registry will not serve it. It is **not** `rejected`. `reason` is `{kind: "uninstallable", detail, scope: "version"}`, and `detail` names the blocker, e.g. `depends on axios@^0.21.1; every version in that range is rejected`. The envelope adds `blockers` (`[{package, range}]`; `range` is null when the declared text is not a plain registry range) and, when a fix exists, `suggested_fix` (`{version?, basis}`). `basis="same_package_newer"` names the highest newer greenflagged version of the same package, in its own major or else the nearest higher major that has one, whose direct runtime dependencies resolve today. `basis="curated_remediation"` has no `version` and comes with a `remediation` array. We check one level of dependencies only; transitive ones are not re-checked. No suggestion has been tested against your code.
-4. Only proceed with the install once every entry is `greenflagged` (and matches the requested version).
+4. Only proceed with the install once every entry is `greenflagged` (and matches the requested version). That covers direct dependencies only. To check the rest of the tree first, make one `resolve_dep_tree` call with the whole `package.json`; see "What does `dependencies_below_direct` mean?" above.
 
 `audit_manifest` does NOT call npm per-entry — the manifest is capped at 500 entries and per-entry packument probes don't scale. Names not in the registry surface as `not_imported`. Use `check_package` to discriminate `not_imported` vs `not_in_upstream` on individual packages.
 
@@ -182,7 +197,8 @@ A `greenflagged` answer can still fail `npm install`. The version's own code is 
     "version": "4.17.21",
     "status": "greenflagged",
     "latest_greenflagged": "4.17.21",
-    "reason": null
+    "reason": null,
+    "dependencies_below_direct": {"checked": false, "next_step": "resolve_dep_tree"}
   },
   "react": {
     "name": "react",
@@ -195,7 +211,8 @@ A `greenflagged` answer can still fail `npm install`. The version's own code is 
       "version": "19.0.0",
       "status": "pending",
       "reason": null
-    }
+    },
+    "dependencies_below_direct": {"checked": false, "next_step": "resolve_dep_tree"}
   },
   "some-internal-pkg": {
     "name": "some-internal-pkg",
