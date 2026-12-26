@@ -87,9 +87,9 @@ Where each tool uses it:
 
 `clears_osv_fix: true` sits beside `selection_basis` when the pick is at or above the first fixed version of a known advisory on the rejected version, in that fixed version's major. A pick in a later major is not claimed to clear it, because one fixed version says nothing about another major's own affected range. Absent means not known, not "does not clear". `incompatible_greenflagged` entries never carry it.
 
-`schema_version` is in four shapes: the `check_package` envelope, each `audit_manifest` entry, the `request_package` envelope and the `check_request` answer. A `resolve_dep_tree` response carries `schema_version` once, at the top level. An `audit_manifest` response has no top-level key, so an empty manifest returns `{}`. `search_packages` returns a bare list of names. `audit_lockfile` numbers its own `schema_version` separately. Adding an optional key never bumps it. A new or changed `status` value, or a changed meaning for a key, bumps it. Envelopes without `schema_version` predate `greenflagged_with_overrides`. Version 2 (#592): `proposed_constraint` and `suggested_manifest_changes[].to` are exact versions, and `audit_manifest`'s `version: null` means no recommendation, and `proposal_omitted`, when present, names why. Version 3 (#482): `resolve_dep_tree` takes an optional `ecosystem` and answers a top-level `status` of `disabled` or `unsupported_ecosystem` for `pypi`; npm responses are unchanged. Version 4 (#726): `request_package` takes an optional `ecosystem` and may answer `disabled`, `unsupported_ecosystem` or `refused`. One number serves every tool, so it moves for all of them; npm answers are unchanged. Version 5 (#796): every tool names a replacement for a rejected version by the rule in "Which version replaces a rejected one?" above. #808 later added the nearest-major step without a bump, because `selection_basis` is an open list from version 5 on. `selection_basis` changed in version 5: `nearest_above`, `osv_nearest_above` and `major_distance_fallback` are retired, `latest_fallback` has a new meaning, and whether a pick clears an OSV fix moved to its own key, `clears_osv_fix`.
+`schema_version` is in four shapes: the `check_package` envelope, each `audit_manifest` entry, the `request_package` envelope and the `check_request` answer. A `resolve_dep_tree` response carries `schema_version` once, at the top level. An `audit_manifest` response has no top-level key, so an empty manifest returns `{}`. `search_packages` returns a bare list of names. `audit_lockfile` numbers its own `schema_version` separately. Adding an optional key never bumps it. A new or changed `status` value, or a changed meaning for a key, bumps it. Envelopes without `schema_version` predate `greenflagged_with_overrides`. Version 2 (#592): `proposed_constraint` and `suggested_manifest_changes[].to` are exact versions, and `audit_manifest`'s `version: null` means no recommendation, and `proposal_omitted`, when present, names why. Version 3 (#482): `resolve_dep_tree` takes an optional `ecosystem` and answers a top-level `status` of `disabled` or `unsupported_ecosystem` for `pypi`; npm responses are unchanged. Version 4 (#726): `request_package` takes an optional `ecosystem` and may answer `disabled`, `unsupported_ecosystem` or `refused`. No tool answers `disabled` any more. One number serves every tool, so it moves for all of them; npm answers are unchanged. Version 5 (#796): every tool names a replacement for a rejected version by the rule in "Which version replaces a rejected one?" above. #808 later added the nearest-major step without a bump, because `selection_basis` is an open list from version 5 on. `selection_basis` changed in version 5: `nearest_above`, `osv_nearest_above` and `major_distance_fallback` are retired, `latest_fallback` has a new meaning, and whether a pick clears an OSV fix moved to its own key, `clears_osv_fix`.
 
-`request_package` answers one of `already_greenflagged | already_greenflagged_with_overrides | queued | already_queued | rejected | not_in_upstream | disabled | unsupported_ecosystem | refused`.
+`request_package` answers one of `already_greenflagged | already_greenflagged_with_overrides | queued | already_queued | rejected | not_in_upstream | unsupported_ecosystem | refused`.
 
 ### What does `greenflagged_with_overrides` mean?
 
@@ -247,7 +247,7 @@ A `greenflagged` answer can still fail `npm install`. The version's own code is 
   "schema_version": 5,
   "name":   <package name>,
   "version": <requested version, or null>,
-  "status": "already_greenflagged" | "already_greenflagged_with_overrides" | "queued" | "already_queued" | "rejected" | "not_in_upstream" | "disabled" | "unsupported_ecosystem" | "refused",
+  "status": "already_greenflagged" | "already_greenflagged_with_overrides" | "queued" | "already_queued" | "rejected" | "not_in_upstream" | "unsupported_ecosystem" | "refused",
   "reason": <{kind, detail, scope} object or null>
 }
 ```
@@ -258,12 +258,11 @@ For npm, `already_queued` means a `package_import` job for this name is already 
 
 Pass `ecosystem: "pypi"` to request a PyPI release. Spell it exactly: anything other than `npm` or `pypi` (including `PyPI`) answers `unsupported_ecosystem` and requests nothing. With no `ecosystem`, the name is an npm name, as before. A PyPI request is never looked up as npm.
 
-- `disabled` — PyPI is not open on this registry. Nothing was requested.
 - `refused` — the registry would not queue it. Either your team needs PyPI requests turned on and your token or sign-in must belong to that team (`NO_ORG`, `NOT_GRANTED`), or the queue is full or busy and you can retry (`QUEUE_FULL`, `BUSY`).
 - `queued` / `already_queued` — the release is queued for import. `reason.kind` is `pypi_human_review`: a person reviews every PyPI release before pip or uv can install it.
 - `not_in_upstream` — the name is not a valid PyPI project name, or the version is not a valid PEP 440 version.
 
-On `disabled` and `refused`, `reason` carries two more keys. `reason.code` is a machine code from an open list: today `DISABLED`, `NO_ORG`, `NOT_GRANTED`, `QUEUE_FULL` and `BUSY`. A new code can appear without a `schema_version` bump, so treat an unknown one as a refusal. `reason.retryable` is true for `QUEUE_FULL` and `BUSY` only: try again later. `reason.detail` is prose for a person; do not parse it.
+On `refused`, `reason` carries two more keys. `reason.code` is a machine code from an open list: today `NO_ORG`, `NOT_GRANTED`, `QUEUE_FULL` and `BUSY`. A new code can appear without a `schema_version` bump, so treat an unknown one as a refusal. `reason.retryable` is true for `QUEUE_FULL` and `BUSY` only: try again later. `reason.detail` is prose for a person; do not parse it.
 
 After a PyPI `queued`, do not call `check_request`: it answers about the npm package of that name.
 
@@ -295,7 +294,7 @@ After a PyPI `queued`, do not call `check_request`: it answers about the npm pac
 
 `audit_manifest` only inspects the direct deps in `package.json`. If you need to understand transitive coverage in one round trip — and optionally fast-path-queue every gap — call `resolve_dep_tree` instead.
 
-`resolve_dep_tree` is npm-only. `ecosystem: "pypi"` answers a top-level `status` of `disabled` (PyPI is off on this registry) or `unsupported_ecosystem`, and walks nothing. For Python, audit the `uv.lock` with `audit_lockfile`.
+`resolve_dep_tree` is npm-only. `ecosystem: "pypi"` answers a top-level `status` of `unsupported_ecosystem` and walks nothing. For Python, audit the `uv.lock` with `audit_lockfile`.
 
 `resolve_dep_tree` takes the **raw `package.json` body** (not a pre-flattened map), walks every direct dep plus its already-greenflagged transitive runtime children, and returns six buckets. **The tree is installable as published iff `greenflagged_gaps`, `policy_blocks`, `incompatible_greenflagged`, `unresolvable_transitives`, and `uninstallable_blocks` are all empty.**
 
