@@ -302,7 +302,21 @@ After a PyPI `queued`, do not call `check_request`: it answers about the npm pac
 
 `resolve_dep_tree` is npm-only. `ecosystem: "pypi"` answers a top-level `status` of `unsupported_ecosystem` and walks nothing. For Python, audit the `uv.lock` with `audit_lockfile`.
 
-`resolve_dep_tree` takes the **raw `package.json` body** (not a pre-flattened map), walks every direct dep plus its already-greenflagged transitive runtime children, and returns six buckets. **The tree is installable as published iff `greenflagged_gaps`, `policy_blocks`, `incompatible_greenflagged`, `unresolvable_transitives`, and `uninstallable_blocks` are all empty.**
+`resolve_dep_tree` takes the **raw `package.json` body** (not a pre-flattened map), walks the direct deps plus the runtime and required peer dependencies of each greenflagged version it reaches, and returns six buckets. **The tree is installable as published iff `greenflagged_gaps`, `policy_blocks`, `incompatible_greenflagged`, `unresolvable_transitives`, and `uninstallable_blocks` are all empty.**
+
+Empty buckets do not cover what the walk left out. It leaves these out without an entry and without setting `truncated`:
+
+- anything more than 10 levels below the direct dependencies;
+- a dependency whose range is not a semver range, such as `workspace:*`, `file:` or a git URL, and everything below it;
+- a dependency of a reached package on a package the registry has never imported. Your own manifest's entry for such a package is reported in `greenflagged_gaps`;
+- the `optionalDependencies` of a reached package, unless its `dependencies` lists the same name. npm skips an optional package it cannot install. Your own manifest's `optionalDependencies` are walked.
+
+How it treats the peers of each package it reaches, direct or transitive:
+
+- **A required peer** is walked and reported like a runtime dependency.
+- **An optional peer** (`peerDependenciesMeta.<name>.optional: true`) is not walked, because npm does not install it. If your manifest or another package requires the same package, that range is still checked.
+- **A peer your own dependency already satisfies** adds no second version. "Satisfies" is checked against the version chosen for your manifest's range, with your `overrides` applied. If no greenflagged version fits your own range, the peer is checked on its own.
+- **A peer we hold no `peerDependenciesMeta` for** counts as required. If the package does mark that peer optional, an entry for it is a false report, because npm does not install the peer.
 
 - `needed_overrides` — at least one greenflagged version exists AND the highest one satisfies the requested range. Each entry has `package`, `requested_range`, `status="greenflagged"`, `closest_greenflagged_version`, `proposed_constraint` (the exact closest greenflagged version), `reason=null`, `parent_chain`. Treat like an out-of-range entry in `audit_manifest` — propose the constraint edit and ask before writing it. Effectively empty in normal operation (the BFS resolves in-range approved directly without classifying); kept as a structural slot.
 - `greenflagged_gaps` — zero greenflagged versions exist for the package AND either the package is unknown or a non-rejected version sits in range. Each entry has `package`, `requested_range`, `status="not_imported"`, `candidate_version` (highest registered version of any non-rejected status that's in range, nullable), `reason=null`, `parent_chain`. Queueable via `request_package` — or let `resolve_dep_tree` do it for you: `autoRequest` defaults to `true`, returning `queued_import_job_id` on every gap. Two `reason` values mark an EXACT pin the mirror doesn't have yet, where `candidate_version` is the pinned version itself and `autoRequest` boosts that exact version: `exact-prerelease-pin` (e.g. `1.2.3-beta.1`) and `exact-pin-not-imported` (its stable sibling, e.g. `5.9.999`). Those two entries also carry an `upstream` key — `"present"` (we confirmed upstream npm publishes the pin) or `"unverified"` (the upstream check didn't complete: timeout, rate limit, or the per-request probe budget ran out — re-resolve re-checks). An `unverified` gap is still queueable, but the import may fail if the version turns out not to exist upstream.
