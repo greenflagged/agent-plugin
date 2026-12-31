@@ -1,8 +1,10 @@
 #!/usr/bin/env node
 // PreToolUse hook logic for the Greenflagged plugin. pre-install-check.sh
-// runs this with the hook input JSON on stdin.
+// runs this with the hook input JSON on stdin. The first argument names the
+// harness, the coding agent that runs the hook. With no argument it is Claude
+// Code. HARNESSES below holds everything that differs between them.
 //
-// What it does, in plain terms: the first time a session's Bash command
+// What it does, in plain terms: the first time a session's shell command
 // installs a package by name, the hook denies that one command and tells the
 // agent to check the package with the Greenflagged MCP tools. Re-running the
 // same command then proceeds. The pause is once per package name per session.
@@ -27,7 +29,7 @@
 // cannot record the names, it does not deny.
 //
 // It fails open. Any error (bad input, unreadable state, an exception) means
-// no output, and no output means Claude Code allows the command. It never
+// no output, and no output means the harness allows the command. It never
 // prints "allow" and never exits 2.
 //
 // No dependencies on purpose: the public plugin repo ships no node_modules.
@@ -43,6 +45,55 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 const SESSION_FILE_RE = /^[A-Za-z0-9_-]{1,128}$/;
 // `bash -c "npm i x"` is inspected recursively, but not without limit.
 const MAX_NESTING = 3;
+
+// ---------------------------------------------------------------------------
+// Harnesses
+// ---------------------------------------------------------------------------
+
+// One record per harness. To support another one, add a record and pass its
+// name in that harness's hook config. Nothing outside this table may ask which
+// harness is running.
+//
+// - command(input):     the shell command about to run.
+// - sessionFile(input): the name of the session's state file, or null when the
+//                       session cannot be told apart. Null means no pause.
+// - deny(reason):       the JSON that blocks this one command.
+// - dataDirVar:         the variable that names the plugin's data directory.
+//
+// An unknown name has no record, so the hook prints nothing and the command
+// runs.
+const HARNESSES = {
+  // https://code.claude.com/docs/en/hooks
+  'claude-code': {
+    command: (input) => input.tool_input && input.tool_input.command,
+    sessionFile: (input) =>
+      String(input.session_id || '').replace(/[^A-Za-z0-9_-]/g, '_').slice(0, 128) || 'unknown',
+    deny: (reason) => ({
+      hookSpecificOutput: {
+        hookEventName: 'PreToolUse',
+        permissionDecision: 'deny',
+        permissionDecisionReason: reason,
+      },
+    }),
+    dataDirVar: 'CLAUDE_PLUGIN_DATA',
+  },
+
+  // https://antigravity.google/docs/hooks
+  antigravity: {
+    command: (input) => input.toolCall && input.toolCall.args && input.toolCall.args.CommandLine,
+    // A subagent has its own conversationId. rootConversationId is the
+    // conversation the user started, so a subagent does not pause again on a
+    // package its parent already checked. The prefix keeps these files apart
+    // from Claude Code's, because both can share the temp fallback.
+    sessionFile: (input) => {
+      const id = input.rootConversationId || input.conversationId;
+      const name = `antigravity-${id}`;
+      return typeof id === 'string' && SESSION_FILE_RE.test(name) ? name : null;
+    },
+    deny: (reason) => ({ decision: 'deny', reason }),
+    dataDirVar: 'PLUGIN_DATA',
+  },
+};
 
 // ---------------------------------------------------------------------------
 // Shell splitting
@@ -489,18 +540,18 @@ function packagesIn(command, startCwd, depth = 0, acc = { seen: new Set(), names
 // ---------------------------------------------------------------------------
 
 // One file per session, listing the names already paused on, one per line.
-// It lives under CLAUDE_PLUGIN_DATA, which survives plugin updates. If that is
-// unset or unusable, a per-user temp directory is used instead.
+// It lives under the harness's plugin data directory, which survives plugin
+// updates. If that is unset or unusable, a per-user temp directory is used
+// instead.
 //
 // The temp fallback may sit in a shared /tmp. So the directories are created
 // mode 0700 and checked with lstat: each must be a real directory (not a
 // symlink) owned by this user. Otherwise another user could point the hook at
 // their own files (CWE-59).
-function stateDirs() {
+function stateDirs(dataDirVar) {
   const dirs = [];
-  if (process.env.CLAUDE_PLUGIN_DATA) {
-    dirs.push({ checked: [], dir: path.join(process.env.CLAUDE_PLUGIN_DATA, 'sessions') });
-  }
+  const dataDir = process.env[dataDirVar];
+  if (dataDir) dirs.push({ checked: [], dir: path.join(dataDir, 'sessions') });
   const uid = typeof process.getuid === 'function' ? process.getuid() : 'user';
   const base = path.join(process.env.TMPDIR || os.tmpdir() || '/tmp', `greenflagged-plugin-${uid}`);
   dirs.push({ checked: [base], dir: path.join(base, 'sessions') });
@@ -516,8 +567,8 @@ function isOwnDir(p) {
 
 // Creates each directory if needed and checks it before going deeper, so
 // nothing is created through a planted symlink. Throws if unsafe.
-// For CLAUDE_PLUGIN_DATA, `checked` is empty and the parents come from
-// Claude Code, so they are created recursively.
+// For the plugin data directory, `checked` is empty and the parents come from
+// the harness, so they are created recursively.
 function ensureDir({ checked, dir }) {
   if (!checked.length) fs.mkdirSync(path.dirname(dir), { recursive: true, mode: 0o700 });
   for (const p of [...checked, dir]) {
@@ -529,11 +580,6 @@ function ensureDir({ checked, dir }) {
     if (!isOwnDir(p)) throw new Error(`unsafe state dir ${p}`);
   }
   return dir;
-}
-
-function sessionFileName(sessionId) {
-  const clean = String(sessionId || '').replace(/[^A-Za-z0-9_-]/g, '_').slice(0, 128);
-  return clean || 'unknown';
 }
 
 // Reads the names already recorded for this session. Returns null when the
@@ -550,12 +596,11 @@ function readState(file) {
 
 // Returns the state file that already exists for this session, if any, so
 // the read side matches whichever directory the write side used.
-function existingStateFile(sessionId) {
-  const fileName = sessionFileName(sessionId);
-  for (const d of stateDirs()) {
+function existingStateFile(dirs, fileName) {
+  for (const d of dirs) {
     const file = path.join(d.dir, fileName);
     try {
-      // Checks only; creates nothing, so a working CLAUDE_PLUGIN_DATA never
+      // Checks only; creates nothing, so a working data directory never
       // leaves an empty temp directory behind.
       if (![...d.checked, d.dir].every(isOwnDir)) continue;
       fs.lstatSync(file);
@@ -570,9 +615,8 @@ function existingStateFile(sessionId) {
 // Records `names` and returns true, or returns false if nothing could be
 // written. The hook denies only after a successful write, so a retry is
 // always recognised.
-function recordNames(sessionId, names) {
-  const fileName = sessionFileName(sessionId);
-  for (const d of stateDirs()) {
+function recordNames(dirs, fileName, names) {
+  for (const d of dirs) {
     try {
       const dir = ensureDir(d);
       const file = path.join(dir, fileName);
@@ -628,15 +672,20 @@ function reasonText(names) {
     'If this project\'s npm registry is Greenflagged (registry=https://greenflagged.dev/npm/), unreviewed packages fail to install; otherwise nothing stops them.';
 }
 
-function decide(input) {
-  const command = input && input.tool_input && input.tool_input.command;
+function decide(harness, input) {
+  if (!input) return null;
+  const command = harness.command(input);
   if (typeof command !== 'string' || !command) return null;
   const cwd = typeof input.cwd === 'string' && input.cwd ? input.cwd : process.cwd();
 
   const names = packagesIn(command, cwd);
   if (!names.length) return null;
 
-  const file = existingStateFile(input.session_id);
+  const fileName = harness.sessionFile(input);
+  if (fileName === null) return null;
+  const dirs = stateDirs(harness.dataDirVar);
+
+  const file = existingStateFile(dirs, fileName);
   if (file !== null) {
     const known = readState(file);
     if (known === null) return null;
@@ -647,16 +696,10 @@ function decide(input) {
     }
   }
 
-  const { written, fresh } = recordNames(input.session_id, names);
+  const { written, fresh } = recordNames(dirs, fileName, names);
   if (!written || !fresh.length) return null;
 
-  return {
-    hookSpecificOutput: {
-      hookEventName: 'PreToolUse',
-      permissionDecision: 'deny',
-      permissionDecisionReason: reasonText(names),
-    },
-  };
+  return harness.deny(reasonText(names));
 }
 
 function main() {
@@ -665,7 +708,10 @@ function main() {
   process.stdin.on('data', (chunk) => { raw += chunk; });
   process.stdin.on('end', () => {
     try {
-      const out = decide(JSON.parse(raw));
+      const name = process.argv[2] || 'claude-code';
+      // An unknown name is undefined here, so decide() throws and is caught.
+      const harness = Object.prototype.hasOwnProperty.call(HARNESSES, name) ? HARNESSES[name] : undefined;
+      const out = decide(harness, JSON.parse(raw));
       if (out) process.stdout.write(JSON.stringify(out) + '\n');
     } catch (_) {
       // Fail open: no output allows the command.

@@ -1,10 +1,10 @@
-# Greenflagged plugin for Claude Code
+# Greenflagged plugin for Claude Code and Google Antigravity
 
 [Greenflagged](https://greenflagged.dev) is an npm registry that serves only
 packages that passed automated security analysis and review. This plugin lets
-Claude Code check a package before it installs it.
+your coding agent check a package before it installs it.
 
-## Install
+## Install in Claude Code
 
 Inside Claude Code:
 
@@ -18,6 +18,46 @@ through your browser. There is no token to copy.
 
 If you added the Greenflagged MCP server by hand before, remove it with
 `claude mcp remove greenflagged`, so the agent does not see every tool twice.
+
+## Install in Google Antigravity
+
+In a terminal:
+
+```sh
+agy plugin install https://github.com/greenflagged/agent-plugin
+```
+
+Then start `agy`, run `/plugin`, expand **greenflagged** under **Installed**,
+choose **Sign in**, and sign in through your browser. There is no token to copy.
+
+### The Antigravity app and IDE
+
+We have run this plugin only in the `agy` command, not in the app or the IDE.
+Google's docs say that both read plugins from the folder `agy` uses, so
+installing with `agy` may turn the plugin on there too.
+
+The hook's command is a path inside the plugin folder. `agy` runs it from that
+folder. Google's docs say plugin hooks run there and name no exception for the
+app or IDE (read 2026-12-31), but we have not confirmed it for those two. If
+either ran it from your project instead, a project with its own
+`hooks/pre-install-check.sh` could run that script without asking you. Until we
+have checked, do not open a project you do not trust in the app or IDE with
+this plugin on.
+
+Without the `agy` command, clone this repo into that folder:
+
+```sh
+git clone https://github.com/greenflagged/agent-plugin ~/.gemini/config/plugins/greenflagged
+```
+
+If you added the server by hand before, remove it with
+`agy mcp remove greenflagged`.
+
+Do not use `agy plugin import` for this plugin. In `agy` 1.6.7 it converts the
+Claude Code hook into a bare `sh`, which can run parts of your agent's commands
+before you approve them. `agy plugin install` made the same conversion before
+this plugin supported Antigravity. If you may have such a copy, run
+`agy plugin uninstall greenflagged` and install it as above.
 
 ## Point npm at the registry
 
@@ -33,6 +73,20 @@ export GREENFLAGGED_TOKEN=gflag_...
 registry=https://greenflagged.dev/npm/
 //greenflagged.dev/npm/:_authToken=${GREENFLAGGED_TOKEN}
 ```
+
+In Antigravity, also put the `registry=` line in the project's `.npmrc`. Its
+sandbox hid `~/.npmrc` from npm when we tried it (`agy` 1.6.7, 2026-12-31), so
+npm fell back to npmjs.org. The line makes npm ask Greenflagged there too. A
+sandboxed install still cannot work, because npm cannot read your token, so the
+install has to run outside the sandbox.
+
+Leaving the sandbox removes a protection. A package's install scripts can then
+read your files, `~/.npmrc` included, and use the network. The hook does not
+pause a bare `npm install`, and the `registry=` line does not cover git or
+tarball URL dependencies. So before you approve such an install:
+
+- have the agent check it with `audit_manifest` or `check_package`;
+- add `--ignore-scripts`, unless a package you trust needs its scripts.
 
 Keep the auth line in `~/.npmrc`, because pnpm ignores `${...}` in a project's
 `.npmrc`. If the variable is unset, npm reports a generic `E401`.
@@ -66,6 +120,9 @@ Claude Code stores that token in plain text in `~/.claude.json`. Never use
 `--scope project`, and never commit an `.mcp.json` with a token in it.
 
 ## Updating
+
+In Antigravity, run the `agy plugin install` command again, or `git pull` in the
+folder you cloned.
 
 Claude Code does not auto-update marketplaces other than Anthropic's. Update by
 hand, or turn auto-update on under `/plugin` → Marketplaces:

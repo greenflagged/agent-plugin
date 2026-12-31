@@ -1,0 +1,11 @@
+{
+  "$schema": "https://antigravity.google/schemas/v1/plugin.json",
+  "name": "greenflagged",
+  "displayName": "Greenflagged",
+  "description": "Check npm dependencies against the Greenflagged registry before installing them",
+  "author": {
+    "name": "Greenflagged"
+  },
+  "homepage": "https://greenflagged.dev",
+  "license": "MIT"
+}

@@ -1,0 +1,23 @@
+{
+  "artifactDirectoryPath": "/home/user/.gemini/antigravity-cli/brain/ec33ebf9-0cba-4100-8142-c61503f6c587",
+  "conversationId": "ec33ebf9-0cba-4100-8142-c61503f6c587",
+  "cwd": "/home/user/project",
+  "hookEventName": "PreToolUse",
+  "lastUserInput": "(removed)",
+  "modelName": "gemini-helium-high",
+  "rootConversationId": "ec33ebf9-0cba-4100-8142-c61503f6c587",
+  "stepIdx": 2,
+  "toolCall": {
+    "args": {
+      "CommandLine": "npm install is-odd@3.0.1 --dry-run",
+      "WaitMsBeforeAsync": 10000,
+      "toolSummary": "(removed)"
+    },
+    "id": "call_6388621908287946900",
+    "name": "run_command"
+  },
+  "transcriptPath": "/home/user/.gemini/antigravity-cli/brain/ec33ebf9-0cba-4100-8142-c61503f6c587/.system_generated/logs/transcript_full.jsonl",
+  "workspacePaths": [
+    "/home/user/project"
+  ]
+}

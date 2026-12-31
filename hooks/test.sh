@@ -3,7 +3,7 @@
 # sh and node. Run from anywhere: sh hooks/test.sh
 #
 # Each case feeds hook input JSON to pre-install-check.sh, the same way
-# Claude Code does, and checks whether a deny came back.
+# Claude Code or Google Antigravity does, and checks whether a deny came back.
 
 set -u
 
@@ -304,6 +304,91 @@ if printf '%s' "$out" | node -e '
   const o = JSON.parse(require("fs").readFileSync(0, "utf8"));
   process.exit(o.hookSpecificOutput.hookEventName === "SessionStart" &&
     o.hookSpecificOutput.additionalContext.length > 0 ? 0 : 1);'; then ok; else ko 'session-start.sh prints SessionStart JSON' "$out"; fi
+
+# --- Google Antigravity ----------------------------------------------------
+# The input is a real one: agy 1.6.5 sent it to this hook on 2026-12-31. The
+# ids and paths were replaced and the prompt text removed. ag_input changes
+# only the command, the working directory and the conversation ids.
+FIXTURE="$HOOKS/fixtures/antigravity-pre-tool-use.json"
+
+# ag_input <command> [conversationId] [rootConversationId]
+# An empty id removes both fields.
+ag_input() {
+  CMD=$1 CID=${2-conv-a} RID=${3-${2-conv-a}} DIR=$PROJECT FIXTURE=$FIXTURE node -e '
+    const o = JSON.parse(require("fs").readFileSync(process.env.FIXTURE, "utf8"));
+    o.toolCall.args.CommandLine = process.env.CMD;
+    o.cwd = process.env.DIR;
+    o.conversationId = process.env.CID;
+    o.rootConversationId = process.env.RID;
+    if (!process.env.CID) { delete o.conversationId; delete o.rootConversationId; }
+    process.stdout.write(JSON.stringify(o));'
+}
+
+# The command comes from hooks.json and runs in the plugin root, as in agy.
+AG_COMMAND=$(node -e '
+  const groups = Object.values(JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")));
+  process.stdout.write(groups[0].PreToolUse[0].hooks[0].command);' "$ROOT/hooks.json")
+
+ag_exec() {
+  (cd "$ROOT" && env -u CLAUDE_PLUGIN_DATA -u CLAUDE_PLUGIN_ROOT \
+    PLUGIN_DATA="$DATA" PLUGIN_ROOT="$ROOT" TMPDIR="$TMPSTATE" sh -c "$AG_COMMAND")
+}
+ag_hook() { ag_input "$@" | ag_exec; }
+
+# expect_ag_deny <description> <output> <package>: exactly the two fields
+# Antigravity documents, and a reason that names the package.
+expect_ag_deny() {
+  if printf '%s' "$2" | WANT=$3 node -e '
+    const o = JSON.parse(require("fs").readFileSync(0, "utf8"));
+    process.exit(Object.keys(o).sort().join() === "decision,reason" && o.decision === "deny" &&
+      o.reason.includes(`Packages: ${process.env.WANT}.`) && o.reason.includes("check_package") ? 0 : 1);' 2>/dev/null
+  then ok; else ko "antigravity: $1 (expected deny)" "$2"; fi
+}
+ag_silent() { expect_silent "antigravity: $1" "$2"; }
+
+fresh
+expect_ag_deny 'a new package' "$(ag_hook 'npm install lodash')" 'lodash'
+ag_silent 'same command again is allowed' "$(ag_hook 'npm install lodash')"
+expect_ag_deny 'another conversation pauses again' "$(ag_hook 'npm install lodash' conv-b)" 'lodash'
+ag_silent 'a subagent of a known conversation is allowed' "$(ag_hook 'npm install lodash' conv-c conv-a)"
+expect_ag_deny 'a subagent can pause first' "$(ag_hook 'npm install express' conv-d conv-a)" 'express'
+ag_silent 'and its parent is then allowed' "$(ag_hook 'npm install express')"
+if [ -f "$DATA/sessions/antigravity-conv-a" ]; then ok; else ko 'antigravity: state file is prefixed, in PLUGIN_DATA'; fi
+
+# An older agy sends no rootConversationId.
+fresh
+expect_ag_deny 'no rootConversationId' "$(ag_hook 'npm install lodash' conv-a '')" 'lodash'
+ag_silent 'no rootConversationId, retry' "$(ag_hook 'npm install lodash' conv-a '')"
+
+fresh
+ag_silent 'bare install' "$(ag_hook 'npm install')"
+ag_silent 'no package manager' "$(ag_hook 'ls -la')"
+ag_silent 'no conversation id' "$(ag_hook 'npm install lodash' '')"
+ag_silent 'an id that is no file name' "$(ag_hook 'npm install lodash' '../npm')"
+ag_silent 'Claude Code input under the antigravity name' "$(hook_input 'npm install lodash' | ag_exec)"
+for bad in 'not json npm' 'null' '"npm"' '{"npm":1}' '{"toolCall":{"args":{"CommandLine":["npm i x"]}}}'; do
+  out=$(printf '%s' "$bad" | ag_exec); rc=$?
+  if [ $rc -eq 0 ] && [ -z "$out" ]; then ok; else ko "antigravity: malformed input $bad (rc=$rc)" "$out"; fi
+done
+
+if [ ! -x /usr/bin/node ] && [ ! -x /bin/node ]; then
+  input=$(ag_input 'npm install lodash')
+  out=$(cd "$ROOT" && printf '%s' "$input" |
+    env PATH=/usr/bin:/bin HOME=/nonexistent NVM_DIR=/nonexistent sh -c "$AG_COMMAND"); rc=$?
+  if [ $rc -eq 0 ] && [ -z "$out" ]; then ok; else ko "antigravity: no node (rc=$rc)" "$out"; fi
+fi
+
+# Without a data directory both harnesses use the temp fallback. The same id
+# in each must still be two sessions.
+fresh
+DATA=
+expect_ag_deny 'PLUGIN_DATA unset uses the temp directory' "$(ag_hook 'npm install lodash' same-id)" 'lodash'
+ag_silent 'PLUGIN_DATA unset, retry' "$(ag_hook 'npm install lodash' same-id)"
+expect_deny 'the same id in Claude Code is another session' "$(run_hook 'npm install lodash' same-id)" 'lodash'
+
+fresh
+out=$(ag_input 'npm install lodash' | PLUGIN_DATA="$DATA" TMPDIR="$TMPSTATE" sh "$HOOKS/pre-install-check.sh" no-such-harness)
+expect_silent 'an unknown harness name allows' "$out"
 
 printf '%d passed, %d failed\n' "$pass" "$fail"
 [ "$fail" -eq 0 ]
